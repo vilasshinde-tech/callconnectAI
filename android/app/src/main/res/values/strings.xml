@@ -1,0 +1,4 @@
+<resources>
+    <color name="callconnect_icon_background">#2457C5</color>
+    <string name="whatsapp_accessibility_description">Watches WhatsApp while a CallConnect send is pending. It taps Send only when the exact message draft is visible; image shares also require the selected caller and image preview.</string>
+</resources>

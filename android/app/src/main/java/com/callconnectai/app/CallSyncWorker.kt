@@ -19,7 +19,7 @@ class CallSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val accountToken = AccountSessionStore.token(applicationContext)
         val token = accountToken.ifBlank { SyncSettingsStore.token(applicationContext) }
         if (token.isBlank()) return@withContext Result.success()
-        val endpoint = SyncSettingsStore.endpoint(applicationContext)
+        val endpoint = if (accountToken.isNotBlank()) AccountSessionStore.endpoint() else SyncSettingsStore.endpoint(applicationContext)
         val dao = CallConnectDatabase.get(applicationContext).callRecordDao()
         val records = dao.pendingSync()
         try {

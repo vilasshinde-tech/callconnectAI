@@ -28,6 +28,7 @@ class ReconcileCallOutcomeWorker(context: Context, params: WorkerParameters) : C
         val call = CallConnectDatabase.get(applicationContext).callRecordDao().byId(id) ?: return Result.success()
         if (ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
             CallConnectDatabase.get(applicationContext).callRecordDao().updateOutcome(id, "unknown", null)
+            CallSyncScheduler.schedule(applicationContext)
             return Result.success()
         }
 
@@ -64,6 +65,7 @@ class ReconcileCallOutcomeWorker(context: Context, params: WorkerParameters) : C
         if (match == null) {
             return if (runAttemptCount < 4) Result.retry() else {
                 CallConnectDatabase.get(applicationContext).callRecordDao().updateOutcome(id, "unknown", null)
+                CallSyncScheduler.schedule(applicationContext)
                 Result.success()
             }
         }
@@ -79,6 +81,7 @@ class ReconcileCallOutcomeWorker(context: Context, params: WorkerParameters) : C
             else -> "unknown"
         }
         CallConnectDatabase.get(applicationContext).callRecordDao().updateOutcome(id, status, match.date + match.duration * 1000L)
+        CallSyncScheduler.schedule(applicationContext)
         val whatsappAutomationActive = WhatsAppUiAutomationSettings.mode(applicationContext) == "automatic" &&
             WhatsAppUiAutomationSettings.enabled(applicationContext) &&
             ((status == "missed" && WhatsAppUiAutomationSettings.missedEnabled(applicationContext)) ||

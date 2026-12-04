@@ -140,6 +140,8 @@ object AccountApi {
             .put("installationId", AccountSessionStore.installationId(context))
             .put("anonymousQuotaId", AccountSessionStore.anonymousQuotaId(context))
             .put("name", android.os.Build.MODEL.take(100)))
+        CallConnectDatabase.get(context).callRecordDao().retryFailedSyncs()
+        CallSyncScheduler.schedule(context)
         val json = request(context, "/api/billing/entitlement", "GET")
         val me = request(context, "/api/auth/me", "GET")
         val user = me.optJSONObject("user") ?: JSONObject()

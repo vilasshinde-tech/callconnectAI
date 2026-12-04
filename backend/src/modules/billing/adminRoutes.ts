@@ -184,11 +184,15 @@ adminRoutes.get("/analytics", (req, res) => {
     from: z.string().date().optional(),
     to: z.string().date().optional(),
     userId: z.string().trim().min(1).max(100).optional(),
-    deviceId: z.string().trim().min(1).max(100).optional()
+    deviceId: z.string().trim().min(1).max(100).optional(),
+    includeTalkTimeByNumber: z.enum(["true", "false"]).optional().default("false").transform(value => value === "true"),
+    numberSearch: z.string().trim().max(100).optional(),
+    numberPage: z.coerce.number().int().min(1).default(1),
+    numberPageSize: z.coerce.number().int().min(1).max(100).default(25)
   }).refine((value) => !value.from || !value.to || value.from <= value.to).safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ error: "invalid_analytics_filters", details: parsed.error.flatten() });
 
-  const { from, to, userId, deviceId } = parsed.data;
+  const { from, to, userId, deviceId, includeTalkTimeByNumber, numberSearch, numberPage, numberPageSize } = parsed.data;
   const where = `d.user_id IS NOT NULL AND (? IS NULL OR d.user_id=?) AND (? IS NULL OR d.id=?)
     AND (? IS NULL OR date(c.occurred_at)>=date(?)) AND (? IS NULL OR date(c.occurred_at)<=date(?))`;
   const args = [userId ?? null, userId ?? null, deviceId ?? null, deviceId ?? null,
@@ -244,6 +248,31 @@ adminRoutes.get("/analytics", (req, res) => {
     GROUP BY u.id ORDER BY total_calls DESC LIMIT 100`)
     .all(userId ?? null, userId ?? null, deviceId ?? null, deviceId ?? null,
       from ?? null, from ?? null, to ?? null, to ?? null);
+  let talkTimeByNumber: { rows: Array<{ phone_number: string; total_calls: number; answered_calls: number; talk_seconds: number }>; total: number; page: number; pageSize: number } = {
+    rows: [], total: 0, page: numberPage, pageSize: numberPageSize
+  };
+  if (includeTalkTimeByNumber) {
+    const search = numberSearch || null;
+    const numberWhere = `${where} AND c.caller_number IS NOT NULL AND trim(c.caller_number)<>''
+      AND (? IS NULL OR instr(c.caller_number,?)>0)`;
+    const numberArgs = [...args, search, search];
+    const count = db.prepare(`SELECT COUNT(DISTINCT c.caller_number) AS total
+      FROM calls c JOIN devices d ON d.id=c.device_id WHERE ${numberWhere}`)
+      .get(...numberArgs) as { total: number };
+    const rows = db.prepare(`SELECT c.caller_number AS phone_number, COUNT(*) AS total_calls,
+        SUM(CASE WHEN c.status='answered' THEN 1 ELSE 0 END) AS answered_calls,
+        COALESCE(SUM(CASE WHEN c.status='answered' AND c.ended_at IS NOT NULL AND c.ended_at>=c.occurred_at
+          THEN MAX(0,CAST((julianday(c.ended_at)-julianday(c.occurred_at))*86400 AS INTEGER)) ELSE 0 END),0) AS talk_seconds
+      FROM calls c JOIN devices d ON d.id=c.device_id WHERE ${numberWhere}
+      GROUP BY c.caller_number ORDER BY talk_seconds DESC,total_calls DESC,c.caller_number ASC LIMIT ? OFFSET ?`)
+      .all(...numberArgs, numberPageSize, (numberPage - 1) * numberPageSize) as Array<{ phone_number: string; total_calls: number; answered_calls: number; talk_seconds: number }>;
+    talkTimeByNumber = { rows, total: Number(count.total ?? 0), page: numberPage, pageSize: numberPageSize };
+    db.prepare(`INSERT INTO admin_data_access_audit(id,admin_username,dataset,filters_json) VALUES(?,?,?,?)`)
+      .run(randomUUID(), (req as AdminRequest).adminUsername ?? "unknown", "talk_time_by_number", JSON.stringify({
+        from: from ?? null, to: to ?? null, userId: userId ?? null, deviceId: deviceId ?? null,
+        searchUsed: Boolean(search), page: numberPage, pageSize: numberPageSize
+      }));
+  }
   const talkSeconds = Number(calls.talk_seconds ?? 0);
   const answered = Number(calls.answered_calls ?? 0);
   const attempted = Number(messages.attempted ?? 0);
@@ -254,11 +283,12 @@ adminRoutes.get("/analytics", (req, res) => {
       talk_seconds: talkSeconds, average_talk_seconds: answered ? Math.round(talkSeconds / answered) : 0,
       average_calls_per_user: Number(calls.users_with_calls ?? 0) ? Math.round(Number(calls.total_calls ?? 0) * 10 / Number(calls.users_with_calls)) / 10 : 0 },
     messages: { ...messages, success_rate: attempted ? Math.round(Number(messages.sent ?? 0) * 1000 / attempted) / 10 : 0 },
-    trends: { daily, users: userStats },
+    trends: { daily, users: userStats, talkTimeByNumber },
     revenue: { available: false, reason: "Verified payment transaction records are not stored by this backend yet." },
     dataNotes: { callDirection: "Incoming/outgoing counts only include events explicitly recorded with those statuses. Current Android sync sends final call outcomes, so direction counts may be incomplete.",
       answerRate: "Not calculated because the current synced event model does not reliably identify whether answered and missed events were incoming.",
-      talkTime: "Calculated only for answered calls with both event and end timestamps." }
+      talkTime: "Calculated only for answered calls with both event and end timestamps.",
+      talkTimeByNumber: "Grouped by the stored phone number and current filters; only answered calls with valid start and end timestamps add talk time." }
   });
 });
 
@@ -301,4 +331,10 @@ adminRoutes.post("/accounts/:id/free-quota", (req, res) => {
 adminRoutes.get("/audit", (req, res) => {
   const accountId = typeof req.query.accountId === "string" ? req.query.accountId : undefined;
   res.json(listAdminAudit(accountId));
+});
+
+adminRoutes.get("/data-access-audit", (_req, res) => {
+  const rows = db.prepare(`SELECT id,admin_username,dataset,filters_json,created_at
+    FROM admin_data_access_audit ORDER BY created_at DESC LIMIT 200`).all();
+  res.json(rows);
 });

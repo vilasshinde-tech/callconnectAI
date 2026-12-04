@@ -98,7 +98,7 @@ authRoutes.post("/verify-email", verifyLimit, (req, res) => {
   const email = normalizeEmail(parsed.data.email);
   const user = db.prepare("SELECT id,email_verified_at FROM users WHERE email=?").get(email) as { id: string; email_verified_at: string | null } | undefined;
   if (!user) return res.status(400).json({ error: "invalid_verification_code" });
-  if (user.email_verified_at) return res.json(createSession(user.id));
+  if (user.email_verified_at) return res.status(409).json({ error: "email_already_verified" });
   const challenge = db.prepare("SELECT id,code_hash,expires_at,attempts FROM email_challenges WHERE user_id=? AND purpose='verify_email' ORDER BY created_at DESC LIMIT 1").get(user.id) as { id: string; code_hash: string; expires_at: string; attempts: number } | undefined;
   if (!challenge || Date.parse(challenge.expires_at) <= Date.now() || challenge.attempts >= 5) return res.status(400).json({ error: "verification_expired_request_new_code" });
   db.prepare("UPDATE email_challenges SET attempts=attempts+1 WHERE id=?").run(challenge.id);

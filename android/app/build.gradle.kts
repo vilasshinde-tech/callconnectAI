@@ -19,11 +19,11 @@ android {
         applicationId = "com.callconnectai.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 8
+        versionName = "0.6.2"
         val backendUrl = providers.gradleProperty("CALLCONNECT_API_URL")
             .orElse(providers.environmentVariable("CALLCONNECT_API_URL"))
-            .orElse("").get()
+            .orElse("https://callconnect.grokmedia.in").get()
         buildConfigField("String", "CALLCONNECT_API_URL", "\"${backendUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
     }
 

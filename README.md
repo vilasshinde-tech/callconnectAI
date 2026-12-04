@@ -1,6 +1,6 @@
 # CallConnect AI for Android
 
-CallConnect AI is an Android call follow-up app with a customer account and subscription backend. The phone detects calls and hands WhatsApp drafts to the installed WhatsApp app. Customer WhatsApp send attempts require a signed-in CallConnect account and backend authorization; the backend tracks 500 lifetime free WhatsApp attempts and verified Google Play premium entitlements. SMS remains a separate on-device/SIM channel and does not consume WhatsApp quota.
+CallConnect AI is an Android call follow-up app with optional customer accounts and Google Play subscriptions. The phone detects calls and hands WhatsApp drafts to the installed WhatsApp app. WhatsApp sending works without a CallConnect login: each phone gets 500 free attempts, then a subscription prompt opens. Google Play verifies payment before the backend activates premium sending for that phone. SMS remains a separate on-device/SIM channel and does not consume WhatsApp quota.
 
 ## Android app
 
@@ -18,7 +18,7 @@ Build from `android/`:
 
 The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. A built APK is also in `outputs/CallConnectAI-debug.apk`.
 
-Each recent call has its own editable WhatsApp message, a choice of the saved missed-call or answered-call template, and an optional image attachment. Draft text and selected image URIs are stored locally per call. A send attempt first asks the signed-in backend account to authorize the quota; if authorization fails or the free plan is exhausted, WhatsApp does not open. The app's email account panel supports registration/email verification, sign-in, a quota view, and Google Play subscription/restore UI. Production checkout still requires a Play Console subscription product and backend Google service account setup.
+Each recent call has its own editable WhatsApp message, a choice of the saved missed-call or answered-call template, and an optional image attachment. Draft text and selected image URIs are stored locally per call. A send attempt asks the backend to authorize the free quota or active subscription; if authorization fails, WhatsApp does not open. At the free limit, the app offers Google Play subscribe/restore without requiring a CallConnect email account. Optional account registration can sync usage and subscriptions across devices. Production checkout still requires an active Play Console subscription product and backend Google service account setup.
 
 **Send message** opens that call's WhatsApp chat with the text. If an image is attached, the button changes to **Send message + image** and shares both together. WhatsApp asks the user to choose the caller's chat and review the content. With CallConnect's Accessibility service enabled, the app taps Send only after the target number, exact message, and image preview are visible, then waits for the sent message to appear before returning to CallConnect. If Accessibility is off, the user sends in WhatsApp and returns with Back. The phone must be unlocked for Accessibility sending.
 
@@ -28,11 +28,17 @@ The Accessibility button opens Android's supported Accessibility settings page. 
 
 ## Backend
 
-The backend is in `backend/`, uses SQLite for the current single-process pilot, and exposes email auth, account entitlement, device linking, WhatsApp send authorization, Google Play purchase verification, Play RTDN, and admin support APIs. Start it locally from `backend/` with `npm run dev`; `.env.example` documents the required variables. Set the backend HTTPS URL in the Android account panel. Never put Google service account JSON, Resend API keys, admin tokens, or Meta tokens in the Android app.
+The backend is in `backend/`, uses SQLite for the current single-process pilot, and exposes email auth, account and anonymous device entitlements, device linking, WhatsApp send authorization, Google Play purchase verification, Play RTDN, and admin support APIs. Start it locally from `backend/` with `npm run dev`; `.env.example` documents the required variables. Never put Google service account JSON, Resend API keys, admin tokens, or Meta tokens in the Android app.
 
-The app source is not production-live until an HTTPS API is deployed with durable storage, the real monthly subscription is configured in Play Console at ₹279, a Play service account and RTDN Pub/Sub push identity are configured, and a verified email sender is set up. SQLite and in-memory rate limits are pilot-only; production must use a managed database and shared rate-limit storage, backups, monitoring, privacy-policy publication, and store review. A locally built debug APK cannot complete Play subscription checkout.
+The desktop admin console signs in with `ADMIN_USERNAME` (defaults to `admin`) and the private `ADMIN_PASSWORD` environment variable. Set `ADMIN_PASSWORD` in the Render service Environment page; do not commit it to this repository. The admin session persists across app restarts, renews its expiry while active, expires after 30 days of inactivity, and is revoked by **Sign out**.
 
-For a release build, pass `-PCALLCONNECT_API_URL=https://your-api-domain` to Gradle. Configure the upload key through environment variables `CALLCONNECT_UPLOAD_STORE_FILE`, `CALLCONNECT_UPLOAD_STORE_PASSWORD`, `CALLCONNECT_UPLOAD_KEY_ALIAS`, and `CALLCONNECT_UPLOAD_KEY_PASSWORD`; keep the keystore and values outside source control. Increment `versionCode` for each Play upload and use Play App Signing.
+Optional account registration requires `RESEND_API_KEY` and an `EMAIL_FROM` address verified with Resend. Set both as private environment variables on the deployed backend; without them, account creation cannot issue verification codes. The core call monitoring and per-device free WhatsApp quota do not require email login.
+
+Call detection and WhatsApp replies work without signing in. Anonymous WhatsApp sends reserve from a server-side 500-message free quota per Android device; failed-before-send attempts release the reservation. Signing into an account transfers that device's anonymous usage into the account quota so the free allowance cannot restart by adding an account later.
+
+The app source is not production-live until an HTTPS API is deployed with durable storage, the real monthly subscription is configured in Play Console at ₹279, the `PLAY_SERVICE_ACCOUNT_JSON` secret and RTDN Pub/Sub push identity are configured, and a verified email sender is set up for optional accounts. SQLite and in-memory rate limits are pilot-only; production must use a managed database and shared rate-limit storage, backups, monitoring, privacy-policy publication, and store review. A locally built debug APK cannot complete Play subscription checkout.
+
+Standard Android builds use the deployed HTTPS backend automatically. Developers can override it with `-PCALLCONNECT_API_URL=https://your-api-domain` for a separate environment. Configure the upload key through environment variables `CALLCONNECT_UPLOAD_STORE_FILE`, `CALLCONNECT_UPLOAD_STORE_PASSWORD`, `CALLCONNECT_UPLOAD_KEY_ALIAS`, and `CALLCONNECT_UPLOAD_KEY_PASSWORD`; keep the keystore and values outside source control. Increment `versionCode` for each Play upload and use Play App Signing.
 
 ## Device verification
 

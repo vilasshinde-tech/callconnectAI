@@ -3,11 +3,13 @@ import cors from "cors";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { config } from "./config.js";
 import { db } from "./db.js";
-import { adminRoutes } from "./modules/billing/adminRoutes.js";
+import { adminRoutes, isAdminSessionToken } from "./modules/billing/adminRoutes.js";
 import { billingRoutes } from "./modules/billing/routes.js";
 import { authRoutes } from "./modules/auth/routes.js";
+import { dashboardRoutes } from "./modules/dashboard/routes.js";
 
 const app = express();
+for (const page of ["privacy", "delete-account"]) { app.get("/" + page, (_req, res) => res.sendFile(page + ".html", { root: "public" })); }
 const desktopOrigins = new Set(["http://localhost:5173", "http://127.0.0.1:5173"]);
 app.use(cors({ origin(origin, callback) {
   if (!origin || origin === "null" || desktopOrigins.has(origin)) return callback(null, true);
@@ -21,8 +23,8 @@ const requireDevice = (req: Request, res: Response, next: NextFunction) => {
     const a = Buffer.from(supplied); const b = Buffer.from(expected);
     return a.length === b.length && timingSafeEqual(a, b);
   };
-  // The desktop operator console uses its admin token for these local dashboard reads/writes.
-  if (!matches(config.DEVICE_API_TOKEN) && !matches(config.ADMIN_API_TOKEN)) return res.status(401).json({ error: "unauthorized" });
+  // The desktop admin session may also read the operator dashboard endpoints.
+  if (!matches(config.DEVICE_API_TOKEN) && !matches(config.ADMIN_API_TOKEN) && !isAdminSessionToken(supplied)) return res.status(401).json({ error: "unauthorized" });
   next();
 };
 const getSetting = (key: string, fallback = "") => (db.prepare("SELECT value FROM app_settings WHERE key=?").get(key) as {value:string}|undefined)?.value ?? fallback;
@@ -57,6 +59,7 @@ async function attemptCloudMessage(callId: string) {
 
 app.get("/health", (_req, res) => res.json({ ok: true, service: "CallConnect AI", version: "0.1.0" }));
 app.use("/api/auth", authRoutes);
+app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/billing", billingRoutes);
 app.use("/api/admin", adminRoutes);
 app.get("/api/calls", requireDevice, (_req, res) => {

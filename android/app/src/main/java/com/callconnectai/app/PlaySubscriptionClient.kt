@@ -21,7 +21,9 @@ import kotlinx.coroutines.launch
 class PlaySubscriptionClient(
     private val activity: Activity,
     private val onStatus: (String) -> Unit,
-    private val onActivated: (AccountSnapshot) -> Unit
+    private val onActivated: (AccountSnapshot?) -> Unit,
+    private val anonymous: Boolean = false,
+    private val onAnonymousActivated: (AnonymousEntitlementSnapshot) -> Unit = {}
 ) : PurchasesUpdatedListener {
     private var productId: String = ""
     private var accountRef: String = ""
@@ -105,8 +107,12 @@ class PlaySubscriptionClient(
         if (productId !in purchase.products) { onStatus("Purchase product does not match this plan."); return }
         onStatus("Payment received; verifying securely with CallConnect AI…")
         CoroutineScope(Dispatchers.Main).launch {
-            runCatching { AccountApi.verifyPlayPurchase(activity, productId, purchase.purchaseToken) }
-                .onSuccess { onActivated(it); onStatus("Subscription activated. You can continue messaging.") }
+            runCatching {
+                if (anonymous) {
+                    AccountApi.verifyAnonymousPlayPurchase(activity, productId, purchase.purchaseToken).also(onAnonymousActivated)
+                } else AccountApi.verifyPlayPurchase(activity, productId, purchase.purchaseToken)
+            }
+                .onSuccess { if (!anonymous) onActivated(it as AccountSnapshot); onStatus("Subscription activated. You can continue messaging.") }
                 .onFailure { onStatus("Payment is not activated yet: ${it.message ?: "verification failed"}. Tap Restore purchases to retry.") }
         }
     }

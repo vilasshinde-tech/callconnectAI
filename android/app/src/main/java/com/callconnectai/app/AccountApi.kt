@@ -21,21 +21,10 @@ import kotlinx.coroutines.withContext
 object AccountSessionStore {
     private const val PREFS = "account_session"
     private const val KEY_ALIAS = "callconnect_account_session"
-    private const val ENDPOINT = "api_endpoint"
     private const val TOKEN = "access_token"
     private const val INSTALLATION = "installation_id"
 
-    fun endpoint(context: Context): String = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        .getString(ENDPOINT, BuildConfig.CALLCONNECT_API_URL)?.trim()?.trimEnd('/') ?: BuildConfig.CALLCONNECT_API_URL
-
-    fun saveEndpoint(context: Context, value: String) {
-        val endpoint = value.trim().trimEnd('/')
-        val parsed = java.net.URI(endpoint)
-        require(parsed.scheme == "https" || (parsed.scheme == "http" && parsed.host in setOf("127.0.0.1", "localhost"))) {
-            "Production API must use HTTPS. HTTP is allowed only for localhost testing."
-        }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(ENDPOINT, endpoint).apply()
-    }
+    fun endpoint(): String = BuildConfig.CALLCONNECT_API_URL.trim().trimEnd('/')
 
     fun token(context: Context): String = runCatching {
         val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(TOKEN, null) ?: return ""
@@ -56,6 +45,13 @@ object AccountSessionStore {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs.getString(INSTALLATION, null)?.let { return it }
         return UUID.randomUUID().toString().also { prefs.edit().putString(INSTALLATION, it).apply() }
+    }
+
+    fun anonymousQuotaId(context: Context): String {
+        val deviceId = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ANDROID_ID)
+        val stableId = deviceId?.takeIf(String::isNotBlank)?.let { "callconnect-anonymous-quota:$it" }
+            ?: "callconnect-anonymous-quota:${installationId(context)}"
+        return UUID.nameUUIDFromBytes(stableId.toByteArray(Charsets.UTF_8)).toString()
     }
 
     fun logout(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(TOKEN).apply()
@@ -83,11 +79,51 @@ data class AccountSnapshot(
     val billingAvailable: Boolean
 )
 
-data class SendAuthorization(val id: String, val duplicate: Boolean = false)
+data class AnonymousEntitlementSnapshot(
+    val state: String,
+    val freeUsed: Int,
+    val freeGranted: Int,
+    val freeRemaining: Int,
+    val productId: String,
+    val obfuscatedAccountId: String,
+    val billingAvailable: Boolean
+)
+
+data class SendAuthorization(val id: String, val duplicate: Boolean = false, val anonymous: Boolean = false, val freeRemaining: Int? = null)
+
+class AccountRequestException(val code: String, message: String) : IllegalStateException(message) {
+    val requiresSignIn: Boolean
+        get() = code in setOf("account_auth_required", "account_session_expired")
+}
 
 object AccountApi {
+    suspend fun health(context: Context) = withContext(Dispatchers.IO) {
+        val base = AccountSessionStore.endpoint()
+        require(base.isNotBlank()) { "The CallConnect backend URL is missing from this build." }
+        val connection = (URL("$base/health").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 15_000
+            readTimeout = 60_000
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            val status = connection.responseCode
+            val body = (if (status in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            require(status in 200..299 && JSONObject(body).optBoolean("ok")) {
+                "CallConnect service returned an unavailable response."
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     suspend fun register(context: Context, name: String, email: String, password: String): String = request(context, "/api/auth/register", "POST", JSONObject()
         .put("name", name).put("email", email).put("password", password)).optString("developmentCode")
+
+    suspend fun resendVerification(context: Context, email: String): String =
+        request(context, "/api/auth/resend-verification", "POST", JSONObject().put("email", email))
+            .optString("developmentCode")
 
     suspend fun verify(context: Context, email: String, code: String): AccountSnapshot {
         acceptSession(context, request(context, "/api/auth/verify-email", "POST", JSONObject().put("email", email).put("code", code)))
@@ -101,24 +137,47 @@ object AccountApi {
 
     suspend fun me(context: Context): AccountSnapshot {
         request(context, "/api/billing/devices/register", "POST", JSONObject()
-            .put("installationId", AccountSessionStore.installationId(context)).put("name", android.os.Build.MODEL.take(100)))
+            .put("installationId", AccountSessionStore.installationId(context))
+            .put("anonymousQuotaId", AccountSessionStore.anonymousQuotaId(context))
+            .put("name", android.os.Build.MODEL.take(100)))
         val json = request(context, "/api/billing/entitlement", "GET")
         val me = request(context, "/api/auth/me", "GET")
         val user = me.optJSONObject("user") ?: JSONObject()
         return snapshot(user, json)
     }
 
+    suspend fun anonymousEntitlement(context: Context): AnonymousEntitlementSnapshot = anonymousSnapshot(request(
+        context,
+        "/api/billing/anonymous-entitlement?installationId=${AccountSessionStore.anonymousQuotaId(context)}",
+        "GET"
+    ))
+
+    suspend fun anonymousFreeRemaining(context: Context): Int = anonymousEntitlement(context).freeRemaining
+
     suspend fun authorize(context: Context, callId: String, recipient: String, automatic: Boolean): SendAuthorization {
         val key = UUID.randomUUID().toString()
-        val body = JSONObject().put("callId", callId).put("deviceId", AccountSessionStore.installationId(context))
+        val anonymous = AccountSessionStore.token(context).isBlank()
+        val body = JSONObject().put("callId", callId).put("deviceId", if (anonymous) AccountSessionStore.anonymousQuotaId(context) else AccountSessionStore.installationId(context))
+            .put("anonymousQuotaId", AccountSessionStore.anonymousQuotaId(context))
             .put("recipientHash", sha256(recipient)).put("automatic", automatic)
-        val result = request(context, "/api/billing/send-authorizations", "POST", body, mapOf("Idempotency-Key" to key))
-        return SendAuthorization(result.optString("authorizationId"), result.optBoolean("duplicateRequest"))
+        val path = if (anonymous) "/api/billing/send-authorizations/anonymous" else "/api/billing/send-authorizations"
+        val result = request(context, path, "POST", body, mapOf("Idempotency-Key" to key))
+        return SendAuthorization(
+            result.optString("authorizationId"), result.optBoolean("duplicateRequest"), anonymous,
+            result.optJSONObject("entitlement")?.optInt("freeRemaining")
+        )
     }
 
-    suspend fun result(context: Context, authorizationId: String, status: String) {
-        request(context, "/api/billing/send-authorizations/$authorizationId/result", "POST", JSONObject().put("status", status))
+    suspend fun result(context: Context, authorizationId: String, status: String, anonymous: Boolean = false) {
+        val body = JSONObject().put("status", status)
+        val path = if (anonymous) {
+            body.put("installationId", installationId(context))
+            "/api/billing/send-authorizations/anonymous/$authorizationId/result"
+        } else "/api/billing/send-authorizations/$authorizationId/result"
+        request(context, path, "POST", body)
     }
+
+    private fun installationId(context: Context): String = AccountSessionStore.anonymousQuotaId(context)
 
     suspend fun deleteAccount(context: Context, password: String) {
         request(context, "/api/auth/me", "DELETE", JSONObject().put("password", password))
@@ -135,6 +194,18 @@ object AccountApi {
         return me(context)
     }
 
+    suspend fun verifyAnonymousPlayPurchase(context: Context, productId: String, token: String): AnonymousEntitlementSnapshot {
+        val response = request(context, "/api/billing/google-play/verify/anonymous", "POST", JSONObject()
+            .put("installationId", AccountSessionStore.anonymousQuotaId(context))
+            .put("productId", productId)
+            .put("purchaseToken", token))
+        return anonymousSnapshot(response.optJSONObject("entitlement") ?: response)
+    }
+
+    fun anonymousPlayAccountId(context: Context): String = sha256(
+        "${BuildConfig.APPLICATION_ID}:anonymous:${AccountSessionStore.anonymousQuotaId(context)}"
+    ).take(64)
+
     private fun acceptSession(context: Context, json: JSONObject): AccountSnapshot {
         val accessToken = json.optString("accessToken")
         require(accessToken.isNotBlank()) { "The server did not return a sign-in session." }
@@ -150,9 +221,19 @@ object AccountApi {
         billingAvailable = entitlement.optBoolean("billingAvailable")
     )
 
+    private fun anonymousSnapshot(entitlement: JSONObject) = AnonymousEntitlementSnapshot(
+        state = entitlement.optString("state", "free"),
+        freeUsed = entitlement.optInt("freeUsed"),
+        freeGranted = entitlement.optInt("freeGranted", 500),
+        freeRemaining = entitlement.optInt("freeRemaining", 500),
+        productId = entitlement.optString("productId"),
+        obfuscatedAccountId = entitlement.optString("obfuscatedAccountId"),
+        billingAvailable = entitlement.optBoolean("billingAvailable")
+    )
+
     private suspend fun request(context: Context, path: String, method: String, body: JSONObject? = null, headers: Map<String, String> = emptyMap()): JSONObject = withContext(Dispatchers.IO) {
-        val base = AccountSessionStore.endpoint(context)
-        require(base.isNotBlank()) { "Set the production backend HTTPS URL in the account setup first." }
+        val base = AccountSessionStore.endpoint()
+        require(base.isNotBlank()) { "The CallConnect backend URL is missing from this build." }
         val connection = (URL("$base$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 10_000
@@ -168,17 +249,29 @@ object AccountApi {
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
-            if (status !in 200..299) throw IllegalStateException(serverMessage(json, status))
+            if (status !in 200..299) throw AccountRequestException(json.optString("error"), serverMessage(json, status))
             json
         } finally { connection.disconnect() }
     }
 
     private fun serverMessage(json: JSONObject, status: Int): String = when (json.optString("error")) {
+        "invalid_credentials" -> "Check your email address and password."
+        "invalid_email" -> "Enter a valid email address."
+        "email_already_registered", "email_already_verified" -> "This email already has an account. Sign in to continue."
+        "email_verification_required" -> "Verify your email to sign in. You can request a new code below."
+        "invalid_verification_code" -> "That code is incorrect. Check the email and try again."
+        "verification_expired_request_new_code" -> "Request a new verification code."
+        "email_verification_unavailable" -> "Sign-up email is not configured on the server yet. Please try again later."
+        "verification_email_unavailable" -> "Email verification is temporarily unavailable. Please try again later."
+        "verification_email_failed" -> "The email provider couldn't deliver the code. Please try again later."
         "subscription_required" -> "Free WhatsApp quota is used. Subscribe in CallConnect AI to continue."
+        "play_verification_not_configured" -> "Google Play subscription verification is not configured on the server yet."
+        "subscription_not_active" -> "Google Play has not confirmed an active subscription yet."
+        "purchase_linked_to_another_installation", "purchase_linked_to_another_account" -> "This Google Play subscription is linked to a different CallConnect account or phone."
         "recipient_already_replied" -> "This caller already received an automatic reply."
         "account_auth_required", "account_session_expired" -> "Sign in to your CallConnect AI account again."
         "device_not_registered_to_account" -> "This phone is not linked to this account. Refresh account status."
-        else -> json.optString("error").takeIf(String::isNotBlank) ?: "Backend request failed (HTTP $status)."
+        else -> if (status == 429) "Too many attempts. Try again later." else "CallConnect couldn't complete this request. Try again."
     }
 
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")

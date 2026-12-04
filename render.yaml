@@ -20,7 +20,17 @@ services:
         generateValue: true
       - key: ADMIN_API_TOKEN
         generateValue: true
+      - key: ADMIN_USERNAME
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false
       - key: PLAY_PACKAGE_NAME
         value: com.callconnectai.app
       - key: PLAY_SUBSCRIPTION_PRODUCT_ID
         value: callconnectai_premium_monthly
+      - key: PLAY_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false

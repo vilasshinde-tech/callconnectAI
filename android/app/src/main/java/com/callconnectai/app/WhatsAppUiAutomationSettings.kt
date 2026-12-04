@@ -30,10 +30,17 @@ object WhatsAppUiAutomationSettings {
     private const val PENDING = "pending"
     private const val AUTOMATIC_QUEUE = "automatic_queue"
     private const val LAST_STATUS = "last_status"
+    private const val SUBSCRIPTION_REQUIRED = "subscription_required_pending"
     private const val RECIPIENT_HISTORY_BACKFILLED = "recipient_history_backfilled_v1"
     private val recipientHistoryMutex = Mutex()
 
-    fun mode(context: Context) = prefs(context).getString(MODE, "manual") ?: "manual"
+    fun mode(context: Context): String {
+        val settings = prefs(context)
+        val storedMode = settings.getString(MODE, "manual") ?: "manual"
+        // Older UI builds let the automatic switch be on while the manual radio
+        // selection stayed saved. Treat the user's enabled switch as intent to auto-send.
+        return if (settings.getBoolean(ENABLED, false)) "automatic" else storedMode
+    }
     fun enabled(context: Context) = prefs(context).getBoolean(ENABLED, false)
     fun missedEnabled(context: Context) = prefs(context).getBoolean("missed_enabled", true)
     fun answeredEnabled(context: Context) = prefs(context).getBoolean("answered_enabled", false)
@@ -51,7 +58,7 @@ object WhatsAppUiAutomationSettings {
         answeredBody: String
     ) {
         prefs(context).edit()
-            .putString(MODE, if (mode == "automatic") "automatic" else "manual")
+            .putString(MODE, if (enabled && mode == "automatic") "automatic" else "manual")
             .putBoolean(ENABLED, enabled)
             .putBoolean("missed_enabled", missedEnabled)
             .putBoolean("answered_enabled", answeredEnabled)
@@ -68,9 +75,11 @@ object WhatsAppUiAutomationSettings {
     }
 
     fun accessibilitySettingsIntent(context: Context): Intent {
-        // The per-service details intent is system-protected on current Android and OEM builds.
-        // Open the supported Accessibility page instead of launching a protected Settings screen.
-        return Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        // Android's Settings app accepts the service component on its details action.
+        // Keep the generic list as a caller-side fallback for OEMs that block this hidden action.
+        return Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+            .putExtra(Intent.EXTRA_COMPONENT_NAME,
+                ComponentName(context, WhatsAppAutoSendAccessibilityService::class.java).flattenToString())
     }
 
     suspend fun sendForCall(context: Context, callId: String, phone: String?, callStatus: String) {
@@ -120,8 +129,10 @@ object WhatsAppUiAutomationSettings {
             AccountApi.authorize(context, callId, target, automatic = true)
         } catch (error: Exception) {
             database.callRecordDao().releaseWhatsAppRecipient(target, callId)
-            val reason = error.message ?: "CallConnect account or subscription is not ready"
-            setStatus(context, "WhatsApp not opened: $reason")
+            if ((error as? AccountRequestException)?.code == "subscription_required") {
+                prefs(context).edit().putBoolean(SUBSCRIPTION_REQUIRED, true).apply()
+            }
+            setStatus(context, "WhatsApp not opened: ${error.message ?: "free message quota is unavailable"}")
             return
         }
 
@@ -130,7 +141,7 @@ object WhatsAppUiAutomationSettings {
             // chat header shows its name instead of digits, so screen-text verification
             // can strand a valid chat at the draft stage.
             .put("verifyPhone", false).put("queuedAt", System.currentTimeMillis())
-            .put("authorizationId", authorization.id)
+            .put("authorizationId", authorization.id).put("anonymousAuthorization", authorization.anonymous)
         val openNow = synchronized(this) {
             val settings = prefs(context)
             val handledIds = settings.getStringSet("handled_auto_call_ids", emptySet())
@@ -161,7 +172,7 @@ object WhatsAppUiAutomationSettings {
     }
 
     /** Queue an explicitly user-triggered row send so the Accessibility service can tap Send once. */
-    fun queueManual(context: Context, callId: String, phone: String?, body: String, image: Uri? = null, authorizationId: String = ""): Boolean {
+    fun queueManual(context: Context, callId: String, phone: String?, body: String, image: Uri? = null, authorizationId: String = "", anonymousAuthorization: Boolean = false): Boolean {
         if (!isServiceEnabled(context)) return false
         val target = whatsappNumber(context, phone.orEmpty())
         val message = body.trim()
@@ -180,6 +191,7 @@ object WhatsAppUiAutomationSettings {
             }
             val payload = JSONObject().put("callId", manualId).put("phone", target).put("body", message)
                 .put("queuedAt", System.currentTimeMillis()).put("authorizationId", authorizationId)
+                .put("anonymousAuthorization", anonymousAuthorization)
             if (image != null) payload.put("imageUri", image.toString()).put("verifyPhone", true)
             else payload.put("verifyPhone", false)
             settings.edit().putString(PENDING, payload.toString()).putString(LAST_STATUS, "Opening WhatsApp for this call…").apply()
@@ -251,7 +263,7 @@ object WhatsAppUiAutomationSettings {
                     task.optString("phone").takeIf(String::isNotBlank),
                     "failed",
                     task.optBoolean("sendTapped") || task.optBoolean("sendAttemptStarted"),
-                    task.optString("authorizationId")
+                    task.optString("authorizationId"), task.optBoolean("anonymousAuthorization")
                 )
             }
             startNextAutomatic(context)
@@ -347,7 +359,7 @@ object WhatsAppUiAutomationSettings {
             sendTapped = current.optBoolean("sendTapped") || current.optBoolean("sendAttemptStarted")
             settings.edit().remove(PENDING).remove("click_claimed").apply()
             val delivery = if (status.startsWith("Message sent.")) "sent" else "failed"
-            recordAutomaticOutcome(context, callId, recipientKey, delivery, sendTapped, current.optString("authorizationId"))
+            recordAutomaticOutcome(context, callId, recipientKey, delivery, sendTapped, current.optString("authorizationId"), current.optBoolean("anonymousAuthorization"))
             completedCurrent = true
         }
         if (completedCurrent || current == null) setStatus(context, status)
@@ -402,7 +414,8 @@ object WhatsAppUiAutomationSettings {
         recipientKey: String?,
         delivery: String,
         sendTapped: Boolean,
-        authorizationId: String
+        authorizationId: String,
+        anonymousAuthorization: Boolean
     ) {
         CoroutineScope(Dispatchers.IO).launch {
             runCatching {
@@ -430,7 +443,7 @@ object WhatsAppUiAutomationSettings {
                         delivery == "sent" -> "confirmed"
                         sendTapped -> "uncertain"
                         else -> "failed_before_send"
-                    })
+                    }, anonymousAuthorization)
                 }
             }
         }
@@ -463,6 +476,13 @@ object WhatsAppUiAutomationSettings {
 
     fun setStatus(context: Context, status: String) {
         prefs(context).edit().putString(LAST_STATUS, status).apply()
+    }
+
+    fun consumeSubscriptionRequired(context: Context): Boolean {
+        val settings = prefs(context)
+        if (!settings.getBoolean(SUBSCRIPTION_REQUIRED, false)) return false
+        settings.edit().remove(SUBSCRIPTION_REQUIRED).commit()
+        return true
     }
 
     /** WhatsApp click-to-chat expects international digits; call logs are often local-format. */

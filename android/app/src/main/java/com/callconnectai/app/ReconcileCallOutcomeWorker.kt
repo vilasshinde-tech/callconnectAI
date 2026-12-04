@@ -71,6 +71,11 @@ class ReconcileCallOutcomeWorker(context: Context, params: WorkerParameters) : C
             match.type == CallLog.Calls.MISSED_TYPE -> "missed"
             match.type == CallLog.Calls.REJECTED_TYPE -> "rejected"
             match.type == CallLog.Calls.INCOMING_TYPE && match.duration > 0L -> "answered"
+            // Some OEM call-log providers (observed on this Vivo device) store an
+            // unanswered incoming call as INCOMING_TYPE with a zero duration instead
+            // of MISSED_TYPE. The screening callback only records calls while they
+            // ring, so a zero-duration incoming row after the call ends is missed.
+            match.type == CallLog.Calls.INCOMING_TYPE && match.duration == 0L -> "missed"
             else -> "unknown"
         }
         CallConnectDatabase.get(applicationContext).callRecordDao().updateOutcome(id, status, match.date + match.duration * 1000L)

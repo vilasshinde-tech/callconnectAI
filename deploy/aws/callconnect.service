@@ -1,0 +1,18 @@
+[Unit]
+Description=CallConnect AI backend
+
+[Service]
+Type=simple
+WorkingDirectory=%h/callconnect/backend
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=9200
+Environment=DATABASE_PATH=%h/callconnect/data/callconnect.sqlite
+UMask=0077
+ExecStart=/usr/bin/env node dist/server.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

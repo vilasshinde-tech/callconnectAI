@@ -16,13 +16,15 @@ import java.net.URL
 
 class CallSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val token = SyncSettingsStore.token(applicationContext)
+        val accountToken = AccountSessionStore.token(applicationContext)
+        val token = accountToken.ifBlank { SyncSettingsStore.token(applicationContext) }
         if (token.isBlank()) return@withContext Result.success()
         val endpoint = SyncSettingsStore.endpoint(applicationContext)
         val dao = CallConnectDatabase.get(applicationContext).callRecordDao()
         val records = dao.pendingSync()
         try {
-            val payload = JSONObject().put("deviceId", "android-primary").put("calls", JSONArray().apply {
+            val deviceId = if (accountToken.isNotBlank()) AccountSessionStore.installationId(applicationContext) else "android-primary"
+            val payload = JSONObject().put("deviceId", deviceId).put("calls", JSONArray().apply {
                 records.forEach { record ->
                     put(JSONObject().put("id", record.id)
                         .put("callerNumber", record.callerNumber ?: JSONObject.NULL)
@@ -31,7 +33,8 @@ class CallSyncWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         .put("endedAt", record.endedAt?.let { java.time.Instant.ofEpochMilli(it).toString() } ?: JSONObject.NULL))
                 }
             })
-            val connection = (URL("$endpoint/api/calls/sync").openConnection() as HttpURLConnection).apply {
+            val syncPath = if (accountToken.isNotBlank()) "/api/dashboard/sync" else "/api/calls/sync"
+            val connection = (URL("$endpoint$syncPath").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 6000
                 readTimeout = 8000

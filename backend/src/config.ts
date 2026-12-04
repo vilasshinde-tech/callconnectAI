@@ -8,6 +8,8 @@ const schema = z.object({
   DATABASE_PATH: z.string().default("./data/callconnect.sqlite"),
   DEVICE_API_TOKEN: z.string().min(16).default("local-development-device-token-change-this"),
   ADMIN_API_TOKEN: z.string().min(24).optional().default(""),
+  ADMIN_USERNAME: z.string().trim().min(1).max(64).default("admin"),
+  ADMIN_PASSWORD: z.string().max(256).optional().default(""),
   RESEND_API_KEY: z.string().optional().default(""),
   EMAIL_FROM: z.string().optional().default(""),
   PLAY_PACKAGE_NAME: z.string().default("com.callconnectai.app"),

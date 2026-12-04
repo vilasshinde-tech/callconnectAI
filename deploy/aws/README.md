@@ -5,7 +5,7 @@ The owner has configured `https://callconnect.grokmedia.in` to forward to `127.0
 ```sh
 umask 077
 install -d -m 700 "$HOME/callconnect/backend" "$HOME/callconnect/data" "$HOME/.config/systemd/user"
-cp -R backend/dist backend/package.json backend/package-lock.json "$HOME/callconnect/backend/"
+cp -R backend/dist backend/package.json backend/package-lock.json backend/public "$HOME/callconnect/backend/"
 cd "$HOME/callconnect/backend"
 npm ci --omit=dev
 ```

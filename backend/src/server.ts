@@ -9,6 +9,9 @@ import { authRoutes } from "./modules/auth/routes.js";
 import { dashboardRoutes } from "./modules/dashboard/routes.js";
 
 const app = express();
+// The API is bound to loopback behind the host's local HTTPS reverse proxy.
+// Trust only loopback proxies so login throttling sees forwarded client IPs.
+app.set("trust proxy", "loopback");
 for (const page of ["privacy", "delete-account"]) { app.get("/" + page, (_req, res) => res.sendFile(page + ".html", { root: "public" })); }
 const desktopOrigins = new Set(["http://localhost:5173", "http://127.0.0.1:5173"]);
 app.use(cors({ origin(origin, callback) {

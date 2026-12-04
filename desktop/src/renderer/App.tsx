@@ -31,7 +31,30 @@ export default function App(){
 
 function AdminLogin({onLogin}:{onLogin:(token:string,username:string)=>void}){
  const [backendUrl,setBackendUrl]=useState(()=>apiBase()),[username,setUsername]=useState("admin"),[password,setPassword]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false);
- const submit=async()=>{setBusy(true);setError("");try{const normalized=backendUrl.trim().replace(/\/+$/,"");const parsed=new URL(normalized);if(parsed.protocol!=="https:"&&!(parsed.protocol==="http:"&&["127.0.0.1","localhost"].includes(parsed.hostname)))throw new Error("Use the HTTPS backend URL.");window.localStorage.setItem("callconnect.backendUrl",normalized);const response=await fetch(normalized+"/api/admin/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:username.trim(),password})});const contentType=response.headers.get("content-type")??"";const body=contentType.includes("application/json")?await response.json():{error:"Backend needs update to enable admin login."};if(!response.ok)throw new Error(body.message??(body.error==="invalid_credentials"?"Username or password is incorrect.":body.error??`Sign in failed (${response.status})`));setPassword("");onLogin(body.token,body.username)}catch(e){setError(String(e))}finally{setBusy(false)}};
+ const loginError=(body:any,status:number)=>{
+  if(typeof body.message==="string"&&body.message)return body.message;
+  if(body.error==="invalid_credentials")return "Username or password is incorrect.";
+  if(body.error==="too_many_attempts")return "Too many sign-in attempts. Wait 15 minutes before trying again.";
+  if(body.error==="admin_login_not_configured")return "Admin login is not configured on the backend.";
+  if(String(body.error??"").startsWith("non_json_"))return `Backend returned HTTP ${status}. Check the backend URL and deployment.`;
+  return body.error??`Sign in failed (${status})`;
+ };
+ const submit=async()=>{
+  setBusy(true);setError("");
+  try{
+   const normalized=backendUrl.trim().replace(/\/+$/,"");
+   const parsed=new URL(normalized);
+   if(parsed.protocol!=="https:"&&!(parsed.protocol==="http:"&&["127.0.0.1","localhost"].includes(parsed.hostname)))throw new Error("Use the HTTPS backend URL.");
+   window.localStorage.setItem("callconnect.backendUrl",normalized);
+   const response=await fetch(normalized+"/api/admin/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:username.trim(),password})});
+   const contentType=response.headers.get("content-type")??"";
+   const body=contentType.includes("application/json")?await response.json():{error:response.status===429?"too_many_attempts":`non_json_${response.status}`};
+   if(!response.ok){
+    throw new Error(loginError(body,response.status));
+   }
+   setPassword("");onLogin(body.token,body.username);
+  }catch(e){setError(String(e))}finally{setBusy(false)}
+ };
  return <div className="grid min-h-screen place-items-center bg-[#f5f6f8] px-5 py-10 text-slate-800"><section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-sm"><div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-violet-600 text-white"><ShieldCheck size={22}/></div><div><div className="text-lg font-semibold">CallConnect AI</div><div className="text-xs text-slate-400">Super Admin sign in</div></div></div><h1 className="mt-8 text-xl font-semibold">Welcome back</h1><p className="mt-1 text-sm text-slate-500">Sign in to manage the CallConnect dashboard.</p><label className="mt-6 block text-xs font-medium text-slate-600">Backend URL<input value={backendUrl} onChange={e=>setBackendUrl(e.target.value)} className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-violet-400" placeholder="https://callconnect.grokmedia.in"/></label><label className="mt-4 block text-xs font-medium text-slate-600">Admin username<input value={username} onChange={e=>setUsername(e.target.value)} onKeyDown={e=>e.key==="Enter"&&void submit()} autoComplete="username" className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-violet-400"/></label><label className="mt-4 block text-xs font-medium text-slate-600">Password<input type="password" value={password} onChange={e=>setPassword(e.target.value)} onKeyDown={e=>e.key==="Enter"&&void submit()} autoComplete="current-password" className="mt-2 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-violet-400" placeholder="Enter admin password"/></label>{error&&<div role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs leading-5 text-rose-700">{error}</div>}<button disabled={!username.trim()||!password||busy} onClick={()=>void submit()} className="mt-5 flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-3 text-sm font-medium text-white hover:bg-violet-700 disabled:opacity-50"><LogIn size={16}/>{busy?"Signing in…":"Sign in"}</button><p className="mt-4 text-[11px] leading-5 text-slate-400">Admin credentials are sent only to the configured HTTPS backend. Your password is not saved on this computer.</p></section></div>
 }
 

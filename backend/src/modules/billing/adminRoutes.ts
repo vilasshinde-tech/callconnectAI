@@ -14,7 +14,16 @@ const ADMIN_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
 const tokenHash = (token: string) => createHash("sha256").update(token).digest("hex");
 const sameSecret = (supplied: string, expected: string) =>
   timingSafeEqual(createHash("sha256").update(supplied).digest(), createHash("sha256").update(expected).digest());
-const adminLoginLimit = rateLimit({ windowMs: 15 * 60_000, limit: 5, standardHeaders: true, legacyHeaders: false });
+const adminLoginLimit = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (_req, res) => res.status(429).json({
+    error: "too_many_attempts",
+    message: "Too many admin sign-in attempts. Wait 15 minutes before trying again."
+  })
+});
 
 function findAdminSession(token: string): AdminSession | undefined {
   if (token.length < 32) return undefined;
